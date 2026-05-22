@@ -1,33 +1,73 @@
+from __future__ import annotations
+
 # This file contains helper functions for getting data from DataBento
 import os
-import re
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
-from typing import Optional, List, Dict, Tuple, Union
 from decimal import Decimal
+from importlib import import_module
+from importlib.util import find_spec
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple, Union
 
-import pandas as pd
-from lumibot import LUMIBOT_CACHE_FOLDER
+from lumibot.constants import LUMIBOT_CACHE_FOLDER
 from lumibot.entities import Asset
-from lumibot.tools import futures_roll
-from termcolor import colored
+from lumibot.tools.lazy_import import _LazyModule
 
-# Set up module-specific logger
-from lumibot.tools.lumibot_logger import get_logger
-logger = get_logger(__name__)
+_COLORED_FN = None
 
 
 class DataBentoAuthenticationError(RuntimeError):
     """Raised when DataBento rejects authentication credentials."""
     pass
 
-# DataBento imports (will be installed as dependency)
+
+class _LazyDatabentoHistorical:
+    def __call__(self, *args, **kwargs):
+        return getattr(import_module("databento"), "Historical")(*args, **kwargs)
+
+
+pd = _LazyModule("pandas")
+futures_roll = _LazyModule("lumibot.tools.futures_roll")
+db = _LazyModule("databento")
+Historical = _LazyDatabentoHistorical()
+
+
+class _LazyLogger:
+    __slots__ = ("_logger",)
+
+    def __init__(self):
+        object.__setattr__(self, "_logger", None)
+
+    def _load(self):
+        logger = object.__getattribute__(self, "_logger")
+        if logger is None:
+            from lumibot.tools.lumibot_logger import get_logger
+
+            logger = get_logger(__name__)
+            object.__setattr__(self, "_logger", logger)
+        return logger
+
+    def __getattr__(self, name):
+        return getattr(self._load(), name)
+
+
+logger = _LazyLogger()
+
+
+def colored(*args, **kwargs):
+    global _COLORED_FN
+    if _COLORED_FN is None:
+        from termcolor import colored as _colored
+
+        _COLORED_FN = _colored
+    return _COLORED_FN(*args, **kwargs)
+
+
 try:
-    import databento as db
-    from databento import Historical
-    DATABENTO_AVAILABLE = True
-except ImportError:
+    DATABENTO_AVAILABLE = find_spec("databento") is not None
+except Exception:
     DATABENTO_AVAILABLE = False
+if not DATABENTO_AVAILABLE:
     logger.warning("DataBento package not available. Please install with: pip install databento")
 
 # Cache settings
@@ -222,7 +262,6 @@ class DataBentoClient:
 
             # Fetch instrument definition using 'definition' schema
             # DataBento requires end > start, so add 1 day to end
-            from datetime import timedelta
             if isinstance(reference_date, datetime):
                 end_date = (reference_date + timedelta(days=1)).strftime("%Y-%m-%d")
             elif isinstance(reference_date, date):
@@ -771,7 +810,7 @@ def _fetch_and_update_futures_multiplier(
             logger.info(f"[MULTIPLIER] ✓ Using cached multiplier for {resolved_symbol}: {asset.multiplier}")
             return
         else:
-            logger.warning(f"[MULTIPLIER] Cache entry exists but missing unit_of_measure_qty field")
+            logger.warning("[MULTIPLIER] Cache entry exists but missing unit_of_measure_qty field")
 
     # Fetch from DataBento using the RESOLVED symbol
     logger.info(f"[MULTIPLIER] Fetching from DataBento for {resolved_symbol}, dataset={dataset}, ref_date={reference_date}")

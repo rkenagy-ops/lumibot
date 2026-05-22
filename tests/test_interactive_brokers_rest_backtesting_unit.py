@@ -53,6 +53,50 @@ def test_ibkr_rest_backtesting_plumbs_history_source(monkeypatch):
     assert calls["count"] == 1
 
 
+def test_ibkr_rest_hot_cache_key_uses_asset_values():
+    class CachedData:
+        def get_native_bars_fast(self, *_args, **_kwargs):
+            idx = pd.DatetimeIndex(
+                [datetime(2025, 1, 1, 12, 0, tzinfo=timezone.utc)]
+            ).tz_convert(ZoneInfo("America/New_York"))
+            return pd.DataFrame(
+                {
+                    "open": [12.0],
+                    "high": [13.0],
+                    "low": [11.5],
+                    "close": [12.5],
+                    "volume": [100],
+                },
+                index=idx,
+            )
+
+    ds = InteractiveBrokersRESTBacktesting(
+        datetime_start=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        datetime_end=datetime(2025, 1, 2, tzinfo=timezone.utc),
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    ds._datetime = datetime(2025, 1, 1, 12, 0, tzinfo=timezone.utc)
+    ds.exchange = None
+    cached_asset = Asset(symbol="BTC", asset_type=Asset.AssetType.CRYPTO)
+    cached_quote = Asset(symbol="USD", asset_type=Asset.AssetType.FOREX)
+    ds._fully_loaded_hot_data_cache = {
+        (cached_asset, cached_quote, "minute", "AUTO"): CachedData(),
+    }
+
+    result = ds.get_historical_prices(
+        Asset(symbol="BTC", asset_type=Asset.AssetType.CRYPTO),
+        length=1,
+        timestep="minute",
+        quote=Asset(symbol="USD", asset_type=Asset.AssetType.FOREX),
+    )
+
+    assert result is not None
+    assert result.df["close"].iloc[-1] == 12.5
+    assert result.asset == cached_asset
+    assert result.quote == cached_quote
+
+
 def test_ibkr_rest_stock_daily_uses_rth(monkeypatch):
     import lumibot.tools.ibkr_helper as ibkr_helper
 

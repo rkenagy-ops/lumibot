@@ -14,10 +14,8 @@ def _parse_occ_expiration(expiration: str):
 def parse_symbol(symbol):
     """
     Parse the given symbol and determine if it's an option or a stock.
-    For options, extract and return the stock symbol, expiration date (as a datetime.date object),
-    type (call or put), and strike price.
+    For options, extract and return the stock symbol, expiration date, type, and strike price.
     For stocks, simply return the stock symbol.
-    TODO: Crypto and Forex support
     """
     if not isinstance(symbol, str):
         return {"type": None}
@@ -39,7 +37,6 @@ def parse_symbol(symbol):
             "stock_symbol": stock_symbol,
             "expiration_date": expiration_date,
             "option_type": option_type,
-            # OCC option symbols encode strikes in thousandths; keep 3 decimals after scaling.
             "strike_price": round(float(strike_price) / 1000, 3),
         }
     return {"type": "stock", "stock_symbol": normalized_symbol}

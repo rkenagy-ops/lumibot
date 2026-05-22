@@ -4,16 +4,17 @@ ProjectX Helper Utilities for Lumibot Integration
 This module provides the core ProjectX API client and streaming functionality
 integrated into Lumibot's architecture based on the actual working Project X library.
 """
+from __future__ import annotations
 
 import time
 import warnings
 from datetime import datetime
-from typing import Callable, Optional, Dict, List
+from importlib.util import find_spec
+from typing import Callable, Dict, List, Optional
 
-import pandas as pd
 import pytz
-import requests
 
+from lumibot.tools.lazy_import import _LazyModule
 from lumibot.tools.lumibot_logger import get_logger
 
 # Suppress SSL deprecation warnings from third-party websocket library
@@ -25,12 +26,18 @@ warnings.filterwarnings("ignore", category=DeprecationWarning, message="websocke
 
 logger = get_logger(__name__)
 
-# SignalR imports - will be imported when needed
+
+pd = _LazyModule("pandas")
+requests = _LazyModule("requests")
+_SIGNALR_MODULE = _LazyModule("signalrcore.hub_connection_builder")
 try:
-    from signalrcore.hub_connection_builder import HubConnectionBuilder
-    SIGNALR_AVAILABLE = True
-except ImportError:
+    SIGNALR_AVAILABLE = find_spec("signalrcore.hub_connection_builder") is not None
+except Exception:
     SIGNALR_AVAILABLE = False
+
+
+def _hub_connection_builder_class():
+    return _SIGNALR_MODULE.HubConnectionBuilder
 
 
 class ProjectXAuth:
@@ -129,7 +136,7 @@ class ProjectXStreaming:
             
             hub_url_with_auth = f"{self.user_hub_url}?access_token={self.token}"
             
-            self.user_connection = HubConnectionBuilder() \
+            self.user_connection = _hub_connection_builder_class()() \
                 .with_url(hub_url_with_auth) \
                 .with_automatic_reconnect({
                     "type": "raw",

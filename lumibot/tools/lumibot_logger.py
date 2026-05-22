@@ -49,15 +49,24 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Dict, Tuple, Optional
 from enum import Enum
+from pathlib import Path
+from typing import Dict, Tuple
 
-# Import LUMIWEALTH_API_KEY from credentials
-try:
-    from ..credentials import LUMIWEALTH_API_KEY
-except ImportError:
-    LUMIWEALTH_API_KEY = None
+
+def _resolve_lumiwealth_api_key():
+    api_key = os.environ.get("LUMIWEALTH_API_KEY")
+    if api_key:
+        return api_key
+    # credentials.py imports this logger, so avoid importing it from here.
+    credentials = sys.modules.get("lumibot.credentials")
+    if credentials is None:
+        return None
+    credentials_api_key = getattr(credentials, "LUMIWEALTH_API_KEY", None)
+    return credentials_api_key or None
+
+
+LUMIWEALTH_API_KEY = _resolve_lumiwealth_api_key()
 
 class CSVErrorHandler(logging.Handler):
     """
@@ -249,7 +258,7 @@ class BotspotErrorHandler(logging.Handler):
         super().__init__(level=logging.ERROR)
         self.base_url = "https://api.botspot.trade/bots/report-bot-error"
         # Use LUMIWEALTH_API_KEY from credentials or environment
-        self.api_key = LUMIWEALTH_API_KEY or os.environ.get("LUMIWEALTH_API_KEY")
+        self.api_key = _resolve_lumiwealth_api_key()
         # Fingerprint state keyed by simplified fingerprint (error_code, filename, function, message_signature)
         # to reduce API spam while preserving differentiation between distinct error messages sharing same location.
         # fingerprint -> dict(last_sent: float|None, suppressed_count: int, total_count: int, last_details: str, last_message: str)
@@ -622,6 +631,15 @@ class StrategyLoggerAdapter(logging.LoggerAdapter):
             self.extra = extra_dict
 
 
+def _ensure_botspot_handler(root_logger: logging.Logger):
+    api_key = _resolve_lumiwealth_api_key()
+    if not api_key:
+        return
+    if any(isinstance(handler, BotspotErrorHandler) for handler in root_logger.handlers):
+        return
+    root_logger.addHandler(BotspotErrorHandler())
+
+
 def _ensure_handlers_configured(is_backtest=False, skip_if_configured=False):
     """
     Ensure that the root logger has the appropriate handlers configured.
@@ -713,12 +731,14 @@ def _ensure_handlers_configured(is_backtest=False, skip_if_configured=False):
     if _handlers_configured:
         root_logger = logging.getLogger("lumibot")
         _apply_levels(root_logger)
+        _ensure_botspot_handler(root_logger)
         return
 
     with _config_lock:
         if _handlers_configured:
             root_logger = logging.getLogger("lumibot")
             _apply_levels(root_logger)
+            _ensure_botspot_handler(root_logger)
             return
 
         # Set the logger class to our custom LumibotLogger
@@ -744,14 +764,8 @@ def _ensure_handlers_configured(is_backtest=False, skip_if_configured=False):
             csv_handler = CSVErrorHandler(csv_path)
             root_logger.addHandler(csv_handler)
 
-        # Add Botspot error handler if API key is available
-        api_key = os.environ.get("LUMIWEALTH_API_KEY")
-        if not api_key and LUMIWEALTH_API_KEY:
-            api_key = LUMIWEALTH_API_KEY
-
-        if api_key:
-            botspot_handler = BotspotErrorHandler()
-            root_logger.addHandler(botspot_handler)
+        # Add Botspot error handler if API key is available.
+        _ensure_botspot_handler(root_logger)
 
         root_logger.propagate = True
         _handlers_configured = True
