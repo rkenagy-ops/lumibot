@@ -1,10 +1,11 @@
 import datetime
 import os
 import unittest
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import pandas as pd
-from datetime import datetime as dt, time, timedelta # Renamed datetime to dt to avoid conflict
+from datetime import datetime as dt # Renamed datetime to dt to avoid conflict
 import pytz
 
 
@@ -14,6 +15,7 @@ try:
     from lumibot.backtesting.backtesting_broker import BacktestingBroker
     from lumibot.data_sources import PandasData
     from lumibot.entities import Asset, Order, Position, Quote # Import Asset if needed by mocked methods
+    from lumibot.trading_builtins import SafeList, SafeOrderDict
 except ImportError:
     # Add path modification if running tests directly and lumibot is not installed
     import sys
@@ -22,6 +24,7 @@ except ImportError:
     from lumibot.backtesting.backtesting_broker import BacktestingBroker
     from lumibot.data_sources import PandasData
     from lumibot.entities import Asset, Order, Position, Quote
+    from lumibot.trading_builtins import SafeList, SafeOrderDict
 
 
 class _OptionSettlementStrategyStub:
@@ -115,6 +118,33 @@ class TestBacktestingBroker:
         Order(asset=Asset("SPY"), quantity=10, side="buy", strategy='abc')
         broker.submit_order(Order(asset=Asset("SPY"), quantity=10, side="buy", strategy='abc'))
         broker._conform_order.assert_called_once()
+
+    def test_process_new_order_does_not_repromote_terminal_order(self):
+        broker = BacktestingBroker.__new__(BacktestingBroker)
+        broker._new_orders = SafeOrderDict(None)
+        broker._unprocessed_orders = SafeOrderDict(None)
+        broker._partially_filled_orders = SafeOrderDict(None)
+        broker._placeholder_orders = SafeOrderDict(None)
+        broker._filled_orders = SafeList(None)
+        broker._canceled_orders = SafeList(None)
+        broker._error_orders = SafeList(None)
+        broker.logger = MagicMock()
+        broker.logger.isEnabledFor.return_value = False
+        broker.name = "backtesting"
+        broker._hold_trade_events = False
+        broker._on_new_order = MagicMock()
+
+        filled_order = Order(asset=Asset("SPY"), quantity=1, side="buy", strategy="abc", identifier="same-id")
+        filled_order.status = broker.FILLED_ORDER
+        broker._filled_orders.append(filled_order)
+        replayed_order = Order(asset=Asset("SPY"), quantity=1, side="buy", strategy="abc", identifier="same-id")
+
+        result = broker._process_new_order(replayed_order)
+
+        assert result is broker._REPLAYED_TERMINAL_ORDER
+        assert len(broker._new_orders) == 0
+        broker._process_trade_event(replayed_order, broker.NEW_ORDER)
+        broker._on_new_order.assert_not_called()
 
     def test_market_order_prefers_quote_when_missing_ohlc(self):
         broker = BacktestingBroker.__new__(BacktestingBroker)
@@ -241,6 +271,26 @@ class TestBacktestingBroker:
 
         assert orders == [matching]
 
+    def test_get_active_tracked_orders_normalizes_strategy_object_for_simple_pending(self):
+        broker = BacktestingBroker.__new__(BacktestingBroker)
+        asset = Asset("SPY")
+        strategy = SimpleNamespace(name="test")
+        matching = MagicMock()
+        matching.asset = asset
+        matching.strategy = "test"
+        matching.is_active.return_value = True
+        broker._simple_new_orders_by_strategy = {"test": [matching]}
+        broker._unprocessed_orders = MagicMock()
+        broker._unprocessed_orders.get_list.return_value = []
+        broker._new_orders = MagicMock()
+        broker._new_orders.get_list.return_value = []
+        broker._partially_filled_orders = MagicMock()
+        broker._partially_filled_orders.get_list.return_value = []
+
+        orders = broker.get_active_tracked_orders(strategy=strategy, asset=asset)
+
+        assert orders == [matching]
+
     def test_get_time_to_close_marks_end_of_trading_days(self):
         broker = BacktestingBroker.__new__(BacktestingBroker)
         broker.data_source = SimpleNamespace(
@@ -317,6 +367,36 @@ class TestBacktestingBroker:
         row = broker._trade_event_log_rows[-1]
         assert row["audit.hello"] == "world"
         assert not hasattr(order, "_audit")
+
+    def test_direct_filled_order_failure_skips_post_fill_side_effects(self):
+        broker = BacktestingBroker.__new__(BacktestingBroker)
+        default_action = object()
+        broker.stream = SimpleNamespace(_actions_mapping={broker.FILLED_ORDER: default_action})
+        broker._default_filled_order_stream_action = default_action
+        broker._backtest_audit_enabled = False
+        broker._process_filled_order = MagicMock(side_effect=RuntimeError("boom"))
+        broker._process_futures_fill = MagicMock()
+        broker._on_filled_order = MagicMock()
+        broker._record_fast_backtest_trade_event = MagicMock()
+        broker.calculate_trade_cost = MagicMock(return_value=Decimal("1.25"))
+        broker._apply_trade_cost = MagicMock()
+        broker.get_tracked_order = MagicMock()
+        broker._futures_lot_ledgers = {}
+
+        order = Order(
+            asset=Asset("SPY"),
+            quantity=1,
+            side="buy",
+            order_type=Order.OrderType.MARKET,
+            strategy="test",
+        )
+        strategy = SimpleNamespace(broker=broker)
+
+        broker._execute_filled_order(order, 101.0, Decimal("1"), strategy)
+
+        broker._record_fast_backtest_trade_event.assert_not_called()
+        broker._apply_trade_cost.assert_not_called()
+        broker.get_tracked_order.assert_not_called()
 
     def test_get_next_trading_day_marks_end_of_trading_days(self):
         """Regression: reaching end of trading calendar should stop backtest (no infinite loop)."""

@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 import pytest
 
 from lumibot.entities import Asset, Order
@@ -131,6 +133,19 @@ class TestOrderBasics:
         buy_order.avg_fill_price = 50.0
         assert buy_order.get_fill_price() == 50.0
 
+    def test_wait_to_be_closed_returns_for_canonical_fill_status(self, monkeypatch):
+        order = Order(strategy="abc", asset=Asset("SPY"), side="buy", quantity=1)
+        order._closed_event = None
+        order.status = "fill"
+
+        class FailingEvent:
+            def __init__(self):
+                raise AssertionError("wait_to_be_closed should not create an event for filled orders")
+
+        monkeypatch.setattr("lumibot.entities.order._LazyEvent", FailingEvent)
+
+        order.wait_to_be_closed()
+
     def test_smart_limit_order_type_in_str(self):
         asset = Asset("SPY")
         order = Order(
@@ -235,6 +250,67 @@ class TestOrderBasics:
         order.status = "cancel"
         assert order.status == "canceled"
 
+    def test_simple_market_backtest_set_error_does_not_require_closed_event(self):
+        asset = Asset("SPY")
+        order = Order.simple_market_backtest(
+            "abc",
+            asset,
+            1,
+            Order.OrderSide.BUY,
+        )
+
+        order.set_error("boom")
+
+        assert order.status == "error"
+        assert order._error == "boom"
+        assert order.error_message == "boom"
+        assert order._closed_event is None
+
+    def test_simple_market_backtest_status_setters_do_not_allocate_events(self):
+        asset = Asset("SPY")
+        order = Order.simple_market_backtest(
+            "abc",
+            asset,
+            1,
+            Order.OrderSide.BUY,
+        )
+
+        order.set_new()
+        order.set_partially_filled()
+        order.set_filled()
+        order.set_canceled()
+
+        assert order._new_event is None
+        assert order._partial_filled_event is None
+        assert order._filled_event is None
+        assert order._canceled_event is None
+        assert order._closed_event is None
+
+    def test_simple_market_backtest_float_quantity_matches_regular_order_precision(self):
+        asset = Asset("SPY")
+        order = Order.simple_market_backtest(
+            "abc",
+            asset,
+            0.1,
+            Order.OrderSide.BUY,
+        )
+
+        assert order.quantity == Decimal("0.1")
+        assert order._simple_quantity_float == 0.1
+
+    def test_simple_market_backtest_normalizes_negative_quantity(self):
+        asset = Asset("SPY")
+        order = Order.simple_market_backtest(
+            "abc",
+            asset,
+            -2,
+            Order.OrderSide.SELL,
+        )
+
+        assert order.quantity == Decimal("2")
+        assert order._simple_quantity_float == 2.0
+        assert order.is_sell_order()
+
     def test_equivalent_status(self):
         asset = Asset("SPY")
         order1 = Order(strategy='abc', asset=asset, side="buy", quantity=100)
@@ -272,6 +348,14 @@ class TestOrderBasics:
         assert position.hold == 0
         assert position.available == 0
         assert position.avg_fill_price == order.avg_fill_price
+
+    def test_add_transaction_fast_matches_transaction_field_order(self):
+        order = Order(strategy='abc', asset=Asset("SPY"), side="buy", quantity=100)
+
+        order.add_transaction_fast(price=101.25, quantity=2)
+
+        assert order.transactions[-1].price == 101.25
+        assert order.transactions[-1].quantity == 2
 
 
 class TestOrderAdvanced:
